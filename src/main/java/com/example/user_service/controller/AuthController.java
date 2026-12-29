@@ -1,5 +1,6 @@
 package com.example.user_service.controller;
 
+import com.example.user_service.dto.GoogleLoginRequest;
 import com.example.user_service.dto.LoginRequest;
 import com.example.user_service.dto.RegisterRequest;
 import com.example.user_service.dto.TokenResponse;
@@ -28,5 +29,11 @@ public class AuthController {
     @PostMapping("/login")
     public TokenResponse login(@Valid @RequestBody LoginRequest request) {
         return userService.login(request);
+    }
+
+    /** Sign in with Google. Creates the account the first time. */
+    @PostMapping("/google")
+    public TokenResponse google(@Valid @RequestBody GoogleLoginRequest request) {
+        return userService.loginWithGoogle(request.credential());
     }
 }

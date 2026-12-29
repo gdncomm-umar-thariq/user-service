@@ -8,6 +8,8 @@ import com.example.user_service.entity.AuthProvider;
 import com.example.user_service.entity.User;
 import com.example.user_service.exception.EmailAlreadyUsedException;
 import com.example.user_service.exception.InvalidCredentialsException;
+import com.example.user_service.google.GoogleTokenVerifier;
+import com.example.user_service.google.GoogleUser;
 import com.example.user_service.repository.UserRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -21,13 +23,16 @@ public class UserService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
+    private final GoogleTokenVerifier googleTokenVerifier;
 
     public UserService(UserRepository userRepository,
                        PasswordEncoder passwordEncoder,
-                       TokenService tokenService) {
+                       TokenService tokenService,
+                       GoogleTokenVerifier googleTokenVerifier) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
+        this.googleTokenVerifier = googleTokenVerifier;
     }
 
     @Transactional
@@ -63,6 +68,42 @@ public class UserService {
         }
 
         // 3. Make the token
+        return tokenFor(user);
+    }
+
+    /** Sign-up and login in one: a new Google user gets an account, a known one just logs in. */
+    @Transactional
+    public TokenResponse loginWithGoogle(String googleToken) {
+        // 1. Ask Google's token who this is
+        GoogleUser googleUser = googleTokenVerifier.verify(googleToken);
+
+        // 2. Find the user by Google's id, or create one
+        User user = userRepository
+                .findByAuthProviderAndProviderUserId(AuthProvider.GOOGLE, googleUser.id())
+                .orElseGet(() -> createGoogleUser(googleUser));
+
+        // 3. Make our own token, the same kind as a password login
+        return tokenFor(user);
+    }
+
+    private User createGoogleUser(GoogleUser googleUser) {
+        String email = googleUser.email().trim().toLowerCase();
+
+        // Never join it to a password account: we don't know that the same person made that one
+        if (userRepository.existsByEmail(email)) {
+            throw new EmailAlreadyUsedException(email);
+        }
+
+        User user = new User();
+        user.setEmail(email);
+        user.setFullName(googleUser.name());
+        user.setAuthProvider(AuthProvider.GOOGLE);
+        user.setProviderUserId(googleUser.id());
+        user.setEmailVerified(true); // Google checked it
+        return userRepository.save(user);
+    }
+
+    private TokenResponse tokenFor(User user) {
         String token = tokenService.createToken(user);
         return new TokenResponse(token, "Bearer", tokenService.expiresInSeconds());
     }

@@ -8,6 +8,9 @@ import com.example.user_service.entity.AuthProvider;
 import com.example.user_service.entity.User;
 import com.example.user_service.exception.EmailAlreadyUsedException;
 import com.example.user_service.exception.InvalidCredentialsException;
+import com.example.user_service.exception.InvalidGoogleTokenException;
+import com.example.user_service.google.GoogleTokenVerifier;
+import com.example.user_service.google.GoogleUser;
 import com.example.user_service.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +44,8 @@ class UserServiceTest {
     private UserRepository userRepository;
     @Mock
     private TokenService tokenService;
+    @Mock
+    private GoogleTokenVerifier googleTokenVerifier;
 
     /** Real BCrypt, not a mock: we want to check real hashes. 4 is its fastest setting. */
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
@@ -49,7 +54,7 @@ class UserServiceTest {
 
     @BeforeEach
     void setUp() {
-        userService = new UserService(userRepository, passwordEncoder, tokenService);
+        userService = new UserService(userRepository, passwordEncoder, tokenService, googleTokenVerifier);
     }
 
     // ---- register (sign-up) ----
@@ -127,6 +132,62 @@ class UserServiceTest {
         assertLoginRejected(new LoginRequest(EMAIL, PASSWORD));
     }
 
+    // ---- loginWithGoogle ----
+
+    @Test
+    void createsAccountOnFirstGoogleLogin() {
+        givenGoogleSaysItIs(new GoogleUser("google-1", "Umar@Gmail.com", "Umar"));
+        givenSaveWorks();
+        when(tokenService.createToken(any(User.class))).thenReturn("the-token");
+
+        TokenResponse response = userService.loginWithGoogle("google-token");
+
+        assertThat(response.accessToken()).isEqualTo("the-token");
+
+        User saved = savedUser();
+        assertThat(saved.getAuthProvider()).isEqualTo(AuthProvider.GOOGLE);
+        assertThat(saved.getProviderUserId()).isEqualTo("google-1");
+        assertThat(saved.getEmail()).isEqualTo("umar@gmail.com");
+        assertThat(saved.isEmailVerified()).isTrue();
+        assertThat(saved.getPasswordHash()).isNull();
+    }
+
+    @Test
+    void logsInKnownGoogleUserWithoutCreatingAnother() {
+        User known = new User();
+        givenGoogleSaysItIs(new GoogleUser("google-1", "umar@gmail.com", "Umar"));
+        when(userRepository.findByAuthProviderAndProviderUserId(AuthProvider.GOOGLE, "google-1"))
+                .thenReturn(Optional.of(known));
+        when(tokenService.createToken(known)).thenReturn("the-token");
+
+        assertThat(userService.loginWithGoogle("google-token").accessToken()).isEqualTo("the-token");
+
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    /** The email already has a password account. We must not join the two. */
+    @Test
+    void rejectsGoogleLoginWhenEmailHasPasswordAccount() {
+        givenGoogleSaysItIs(new GoogleUser("google-1", EMAIL, "Umar"));
+        when(userRepository.existsByEmail(EMAIL)).thenReturn(true);
+
+        assertThatThrownBy(() -> userService.loginWithGoogle("google-token"))
+                .isInstanceOf(EmailAlreadyUsedException.class);
+
+        verify(userRepository, never()).save(any(User.class));
+        verifyNoInteractions(tokenService);
+    }
+
+    @Test
+    void rejectsBadGoogleToken() {
+        when(googleTokenVerifier.verify("bad-token")).thenThrow(new InvalidGoogleTokenException());
+
+        assertThatThrownBy(() -> userService.loginWithGoogle("bad-token"))
+                .isInstanceOf(InvalidGoogleTokenException.class);
+
+        verifyNoInteractions(userRepository, tokenService);
+    }
+
     // ---- getById (who am I) ----
 
     @Test
@@ -154,6 +215,10 @@ class UserServiceTest {
                 .hasMessage("Invalid email or password");
 
         verifyNoInteractions(tokenService); // no token is made
+    }
+
+    private void givenGoogleSaysItIs(GoogleUser googleUser) {
+        when(googleTokenVerifier.verify("google-token")).thenReturn(googleUser);
     }
 
     /** The mock "database" gives the new user an id and returns it, like the real one. */
